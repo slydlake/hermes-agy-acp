@@ -1,0 +1,9 @@
+[project]
+name = "hermes-agy-acp"
+version = "0.1.5"
+description = "Hermes model provider for the Antigravity CLI over ACP"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "grewety" }]
+dependencies = []

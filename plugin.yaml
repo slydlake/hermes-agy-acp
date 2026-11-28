@@ -1,0 +1,9 @@
+name: agy-acp
+kind: model-provider
+version: 0.1.5
+description: Antigravity CLI (agy acp) as a Hermes model provider
+author: grewety
+requires_hermes: ">=0.21.6"
+provides_tools: []
+provides_hooks: []
+provides_middleware: []

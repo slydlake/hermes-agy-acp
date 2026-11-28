@@ -1,0 +1,90 @@
+# hermes-agy-acp
+
+Use a signed-in [Antigravity CLI](https://antigravity.google/docs/cli/reference) (`agy`) as a model provider inside [Hermes Agent](https://github.com/NousResearch/hermes-agent). `agy` runs as an ACP subprocess. Hermes keeps its provider interface, tool loop, and approvals.
+
+This is a `kind: model-provider` plugin. It subclasses Hermes' `ACPClient` and registers provider `agy-acp`. It does not patch Hermes source.
+
+Two other catalog entries also reach Antigravity, by different routes:
+
+| Entry | Route |
+| --- | --- |
+| `antigravity-acp-provider` | Google's official Antigravity ACP server binary |
+| `antigravity-agy` | `agy` as a tool-stripped custom agent, with Hermes tools exposed through an MCP inventory |
+| `agy-acp` (this plugin) | `agy acp` over Hermes' ACP client. Hermes executes tools. The plugin projects prior tool calls into the text replay and reports ACP usage counters. |
+
+## Disclosure
+
+The plugin spawns `agy` from `PATH` (`agy acp` for each completion, and `agy acp --login` when Hermes asks the CLI to sign in). Prompts, projected tool history, and tool schemas go to Google through that process and count against the Antigravity subscription `agy` is signed in to. The plugin does not read, copy, or write `agy` credential files, Hermes `auth.json`, or other secret stores. It does not self-update.
+
+`agy` 1.5.18 silently clips an oversized ACP prompt, including the newest turn. This provider refuses a request that cannot fit in 128 KiB of UTF-8 before it launches `agy`.
+
+## Prerequisites
+
+- Hermes Agent `>= 0.21.6` (external-process ACP providers)
+- `agy` on `PATH`, signed in (`agy acp --login`)
+
+`HERMES_AGY_ACP_COMMAND` overrides the binary. `HERMES_AGY_ACP_ARGS` replaces the whole argv (`acp` by default) and is split with `shlex`, not a shell.
+
+## Install
+
+After this repo is listed in the [Hermes plugin catalog](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugins#discovering-plugins--the-hermes-plugin-catalog):
+
+```bash
+hermes plugins install agy-acp
+hermes plugins enable agy-acp
+```
+
+`hermes plugins install agy-acp` checks out the catalog's pinned commit. Until that listing exists, install this repository directly into the profile that should see it:
+
+```bash
+git clone https://github.com/grewety/hermes-agy-acp.git
+mkdir -p "${HERMES_HOME:-$HOME/.hermes}/plugins/model-providers"
+cp -a hermes-agy-acp "${HERMES_HOME:-$HOME/.hermes}/plugins/model-providers/agy-acp"
+```
+
+A fresh Hermes process registers provider `agy-acp`. Point a model at it:
+
+```yaml
+model:
+  provider: agy-acp
+  default: gemini-4-neon
+```
+
+```bash
+hermes -z "Reply with the single word pong." --provider agy-acp -m gemini-4-neon
+```
+
+Gemini 4 Neon's 1,048,576-token window was confirmed with `agy` 1.5.18 and is exposed through `ProviderProfile.get_model_context_length`. Other model ids are learned from successful ACP sessions. An explicit Hermes context-length override still wins.
+
+## Behavior
+
+The shared ACP client starts a new subprocess for each completion and formats message content as text. It does not forward structured `tool_calls`. This provider copies those links into historical text before that formatter runs, then leaves Hermes's canonical messages unchanged. Tool-only assistant messages, call names, argument strings, ids, and result links survive across model rounds.
+
+When the projected prompt exceeds 128 KiB, small tool results are kept whole and larger results share the remaining bytes as head and tail excerpts. Instructions and call metadata are not dropped. A request that still cannot fit fails before `agy` starts. Compress with another provider and retry. A missing middle is not a request to repeat a finished read.
+
+ACP `inputTokens`, `outputTokens`, cache read and write, and `thoughtTokens` are copied onto Hermes's normal usage object, including streamed completions. Missing or malformed usage stays unknown so Hermes can estimate. `usage_update.used` and `size` are stored separately as `acp_context_used` and `acp_context_size`. That gauge includes output. It is not billing input and is not written into `prompt_tokens`.
+
+## Catalog
+
+Listing requires a reviewed pull request that adds one file, `plugin-catalog/agy-acp.yaml`, to [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent). The template is [`docs/catalog-entry.yaml`](docs/catalog-entry.yaml). Replace `sha` with the full commit to pin, then run the same check catalog CI runs:
+
+```bash
+hermes plugins validate /path/to/hermes-agy-acp --install-deps
+```
+
+`hermes plugins validate` warns, and does not fail, on this plugin's imports of `agent.acp_client._format_messages_as_prompt`, `agent.acp_client._render_message_content`, and `agent.acp_openai_bridge.completion_to_stream_chunks`. Those names are how the provider matches Hermes's ACP prompt bytes and stream shape. They are not a runtime patch of Hermes.
+
+## Tests
+
+Unit tests need a Hermes checkout on `PYTHONPATH` and that checkout's interpreter:
+
+```bash
+PYTHONPATH="$HERMES_CHECKOUT" \
+  "$HERMES_CHECKOUT/venv/bin/python" -m unittest discover -s tests -v
+```
+
+The suite does not launch `agy`.
+
+## License
+
+MIT
