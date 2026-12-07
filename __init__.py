@@ -1,11 +1,12 @@
 """Connect Hermes to the locally authenticated Antigravity CLI over ACP."""
 from contextlib import contextmanager
-from collections import OrderedDict
 from contextvars import ContextVar
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import tempfile
 import threading
 from types import SimpleNamespace
 
@@ -15,37 +16,61 @@ from providers import register_provider
 from providers.base import ProviderProfile
 
 _usage_capture = ContextVar("agy_usage_capture", default=None)
-# One agy session per Hermes conversation: key -> {"sid", "digests"}. Lets the next call send only new messages.
+# One agy session per Hermes conversation, kept in a small file so a restart still resumes.
+# key -> {"sid": agy session id, "n": messages covered, "h": hash chain over their digests}
 _thread_ctx = ContextVar("agy_thread", default=None)
-_threads = OrderedDict()
 _threads_lock = threading.Lock()
 _MAX_THREADS = 16
-_threads_loaded = False
 
 
 def _threads_file():
     return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes") / "cache" / "agy-acp-threads.json"
 
 
-def _load_threads():
-    """Read the table once per process, so a restart of Hermes keeps resuming (caller holds the lock)."""
-    global _threads_loaded
-    if _threads_loaded:
-        return
-    _threads_loaded = True
+def _read_threads(path):
+    """Valid entries only; a missing, torn or foreign file counts as an empty table."""
     try:
-        _threads.update(json.loads(_threads_file().read_text()))
-    except (OSError, ValueError, TypeError):
-        pass
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    table = {}
+    for key, entry in raw.items():
+        if isinstance(entry, dict) and isinstance(entry.get("digests"), list):  # first release stored every digest
+            entry = {"sid": entry.get("sid"), "n": len(entry["digests"]), "h": _chain([str(d) for d in entry["digests"]])}
+        if (isinstance(entry, dict) and isinstance(entry.get("sid"), str) and isinstance(entry.get("h"), str)
+                and isinstance(entry.get("n"), int) and not isinstance(entry.get("n"), bool)):
+            table[key] = entry
+    return table
 
 
-def _save_threads():
+def _lookup_thread(key):
+    return _read_threads(_threads_file()).get(key)
+
+
+def _store_thread(key, entry):
+    """Set or (entry=None) drop one record. Re-read under a lock, so other processes keep their records."""
+    path = _threads_file()
     try:
-        path = _threads_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(_threads))
+        with _threads_lock, open(path.with_suffix(".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            table = _read_threads(path)
+            table.pop(key, None)
+            if entry:
+                table[key] = entry
+            table = dict(list(table.items())[-_MAX_THREADS:])
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".agy-acp-threads-")  # mode 0600
+            try:
+                with os.fdopen(fd, "w") as handle:
+                    json.dump(table, handle)
+                os.replace(tmp, path)
+            except BaseException:
+                os.unlink(tmp)
+                raise
     except OSError:
-        pass  # Persistence is an optimisation; resuming still works inside this process.
+        pass  # Persistence is an optimisation: without it the next call replays the history.
 
 
 class _ResumeFailed(RuntimeError):
@@ -86,6 +111,10 @@ def _digest(message):
     ids = [call.get("id") for call in message.get("tool_calls") or () if isinstance(call, dict)]
     body = "" if role == "tool" else _render_message_content(message.get("content"))
     return hashlib.sha256(json.dumps([role, body, ids, message.get("tool_call_id")]).encode()).hexdigest()
+
+
+def _chain(digests):
+    return hashlib.sha256("".join(digests).encode()).hexdigest()
 
 
 def _thread_key(model, tools, digests):
@@ -133,20 +162,22 @@ class AgyClient(ACPClient):
     # HERMES_AGY_ACP_PROMPT_BYTES raises or lowers it; a missing or invalid value keeps 128 KiB.
     @property
     def _prompt_bytes(self):
-        value = os.environ.get("HERMES_AGY_ACP_PROMPT_BYTES", "")
-        return int(value) if value.isdigit() and int(value) > 0 else 128 * 1024
+        try:
+            value = int(os.environ.get("HERMES_AGY_ACP_PROMPT_BYTES", ""))
+        except ValueError:
+            value = 0
+        return value if value > 0 else 128 * 1024
 
     def _create_chat_completion(self, *, messages=None, model=None, tools=None, tool_choice=None, **kwargs):
         messages = list(messages or ())
         digests = [_digest(m) for m in messages]
         key = _thread_key(model, tools, digests)
-        with _threads_lock:
-            _load_threads()
-            known = _threads.get(key)
-        n = len(known["digests"]) if known else 0
+        known = _lookup_thread(key)
+        n = known["n"] if known else 0
         resume = (known["sid"] if known and os.environ.get("HERMES_AGY_ACP_RESUME") != "0"
-                  and len(messages) > n + 1 and digests[:n] == known["digests"]
+                  and tool_choice in (None, "auto") and len(messages) > n + 1 and _chain(digests[:n]) == known["h"]
                   and isinstance(messages[n], dict) and messages[n].get("role") == "assistant" else None)
+        _store_thread(key, None)  # If this call dies after agy got the prompt, a retry must not send it twice.
         try:
             if not resume:
                 raise _ResumeFailed("no resumable session")
@@ -155,16 +186,12 @@ class AgyClient(ACPClient):
         except _ResumeFailed:
             completion, sid = self._complete(messages, model, tools, tool_choice, kwargs, None)
         if sid:
-            with _threads_lock:
-                _threads[key] = {"sid": sid, "digests": digests}
-                _threads.move_to_end(key)
-                while len(_threads) > _MAX_THREADS:
-                    _threads.popitem(last=False)
-                _save_threads()
+            _store_thread(key, {"sid": sid, "n": len(digests), "h": _chain(digests)})
         return completion
 
     def _complete(self, messages, model, tools, tool_choice, kwargs, resume, result_label="Historical tool result: "):
         replay = list(messages)  # Do not edit Hermes's canonical history.
+        kwargs = dict(kwargs)  # A fallback replay needs the original options, stream included.
 
         def excess():
             rendered = _format_messages_as_prompt(

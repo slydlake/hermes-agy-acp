@@ -5,6 +5,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import os as _os, tempfile as _tempfile
+_os.environ['HERMES_HOME'] = _tempfile.mkdtemp()  # keep tests away from the real session table
 spec = importlib.util.spec_from_file_location('profile_agy', Path(__file__).resolve().parents[1] / '__init__.py')
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
@@ -29,7 +31,7 @@ class PromptBudgetTest(unittest.TestCase):
         self.assertLessEqual(size, RAISED)
 
     def test_invalid_env_keeps_the_default(self):
-        for value in ('abc', '0', '-5', ''):
+        for value in ('abc', '0', '-5', '', '²'):
             with self.subTest(value=value):
                 self.assertLessEqual(len(self.send({'HERMES_AGY_ACP_PROMPT_BYTES': value}).encode()), DEFAULT)
 

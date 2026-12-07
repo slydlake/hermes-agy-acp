@@ -1,6 +1,8 @@
 """A continued conversation resumes the agy session and sends only the new messages."""
 import importlib.util
+import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 import unittest
@@ -25,11 +27,10 @@ class ResumeTest(unittest.TestCase):
         env = patch.dict(os.environ, {'HERMES_HOME': home.name})
         env.start()
         self.addCleanup(env.stop)
-        plugin._threads.clear()
-        plugin._threads_loaded = False
         self.calls = []
+        self.result = None
 
-    def send(self, messages, tools=TOOLS, model='gemini-4-neon', fail_resume=False):
+    def send(self, messages, tools=TOOLS, model='gemini-4-neon', fail_resume=False, fail_prompt=False, **kw):
         client = plugin.AgyClient()
 
         def run(prompt, **_):
@@ -38,10 +39,12 @@ class ResumeTest(unittest.TestCase):
             if ctx['resume'] and fail_resume:
                 raise plugin._ResumeFailed('gone')
             ctx['sid'] = ctx['resume'] or f'S{len(self.calls)}'
+            if ctx['resume'] and fail_prompt:
+                raise TimeoutError('prompt timed out')
             return 'ok', ''
 
         with patch.object(client, '_run_prompt', side_effect=run):
-            client.chat.completions.create(messages=messages, tools=tools, model=model)
+            self.result = client.chat.completions.create(messages=messages, tools=tools, model=model, **kw)
         return self.calls[-1]
 
     def first_turn(self):
@@ -101,36 +104,77 @@ class ResumeTest(unittest.TestCase):
         self.send([SYSTEM, USER])
         self.assertIsNone(self.send([SYSTEM, USER])['resume'])
 
+    def test_env_switch_disables_resume(self):
+        messages = self.first_turn()
+        with patch.dict(os.environ, {'HERMES_AGY_ACP_RESUME': '0'}):
+            self.assertIsNone(self.send(messages)['resume'])
+
+    def table_path(self):
+        return Path(os.environ['HERMES_HOME'], 'cache', 'agy-acp-threads.json')
+
     def test_failed_resume_falls_back_to_the_full_history(self):
         messages = self.first_turn()
         call = self.send(messages, fail_resume=True)
         self.assertEqual(len(self.calls), 3)
         self.assertIsNone(call['resume'])
         self.assertIn('FIRST_REQUEST', call['prompt'])
-        self.assertEqual(next(iter(plugin._threads.values()))['sid'], 'S3')
+        self.assertEqual([e['sid'] for e in json.loads(self.table_path().read_text()).values()], ['S3'])
 
-    def test_env_switch_disables_resume(self):
-        messages = self.first_turn()
-        with patch.dict(os.environ, {'HERMES_AGY_ACP_RESUME': '0'}):
-            self.assertIsNone(self.send(messages)['resume'])
+    def test_failed_resume_keeps_streaming(self):
+        result = self.send(self.first_turn(), fail_resume=True, stream=True) and self.result
+        self.assertFalse(hasattr(result, 'choices') and not hasattr(result, '__next__'))
+        self.assertTrue(hasattr(result, '__iter__'))
 
-    def test_sessions_survive_a_restart_of_hermes(self):
+    def test_table_holds_a_small_fixed_record_per_conversation(self):
+        self.send([SYSTEM, USER])
+        big = [SYSTEM, USER] + [{'role': 'user' if i % 2 else 'assistant', 'content': f'm{i}'} for i in range(2000)]
+        self.send(big)
+        table = json.loads(self.table_path().read_text())
+        self.assertLess(self.table_path().stat().st_size, 1000)
+        for entry in table.values():
+            self.assertEqual(set(entry), {'sid', 'n', 'h'})
+
+    def test_table_file_is_private_and_written_atomically(self):
+        self.first_turn()
+        mode = stat.S_IMODE(self.table_path().stat().st_mode)
+        self.assertEqual(mode, 0o600)
+        self.assertEqual({p.name for p in self.table_path().parent.iterdir()}, {'agy-acp-threads.json', 'agy-acp-threads.lock'})
+
+    def test_resume_uses_the_table_from_disk(self):
         messages = self.first_turn()
-        plugin._threads.clear()
-        plugin._threads_loaded = False  # a fresh process reads the table from disk
         self.assertEqual(self.send(messages)['resume'], 'S1')
 
-    def test_corrupt_table_file_is_ignored(self):
+    def test_corrupt_or_malformed_table_is_ignored(self):
         messages = self.first_turn()
-        Path(os.environ['HERMES_HOME'], 'cache', 'agy-acp-threads.json').write_text('{broken')
-        plugin._threads.clear()
-        plugin._threads_loaded = False
-        self.assertIsNone(self.send(messages)['resume'])
+        for text in ('{broken', '[]', '{"k": 5}', '{"k": {"sid": 1}}'):
+            with self.subTest(text=text):
+                self.table_path().write_text(text)
+                self.assertIsNone(self.send(messages)['resume'])
+                self.first_turn()
 
-    def test_thread_table_stays_small(self):
+    def test_prompt_failure_after_resume_is_not_resumed_twice(self):
+        messages = self.first_turn()
+        with self.assertRaises(TimeoutError):
+            self.send(messages, fail_prompt=True)
+        call = self.send(messages)
+        self.assertIsNone(call['resume'])
+        self.assertIn('FIRST_REQUEST', call['prompt'])
+
+    def test_forced_tool_choice_is_not_resumed(self):
+        messages = self.first_turn()
+        self.assertIsNone(self.send(messages, tool_choice={'type': 'function', 'function': {'name': 'read_file'}})['resume'])
+
+    def test_table_of_the_previous_format_is_still_used(self):
+        messages = self.first_turn()
+        key = next(iter(json.loads(self.table_path().read_text())))
+        digests = [plugin._digest(m) for m in messages[:2]]
+        self.table_path().write_text(json.dumps({key: {'sid': 'OLD', 'digests': digests}}))
+        self.assertEqual(self.send(messages)['resume'], 'OLD')
+
+    def test_table_stays_small(self):
         for i in range(40):
             self.send([SYSTEM, {'role': 'user', 'content': f'q{i}'}])
-        self.assertLessEqual(len(plugin._threads), 16)
+        self.assertLessEqual(len(json.loads(self.table_path().read_text())), 16)
 
 
 if __name__ == '__main__':

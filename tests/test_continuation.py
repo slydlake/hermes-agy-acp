@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from agent.acp_client import _format_messages_as_prompt
 
+import os as _os, tempfile as _tempfile
+_os.environ['HERMES_HOME'] = _tempfile.mkdtemp()  # keep tests away from the real session table
 spec = importlib.util.spec_from_file_location('profile_agy', Path(__file__).resolve().parents[1] / '__init__.py')
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
