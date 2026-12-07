@@ -62,6 +62,14 @@ The shared ACP client starts a new subprocess for each completion and formats me
 
 When the projected prompt exceeds 128 KiB, small tool results are kept whole and larger results share the remaining bytes as head and tail excerpts. Instructions and call metadata are not dropped. A request that still cannot fit fails before `agy` starts. Compress with another provider and retry. A missing middle is not a request to repeat a finished read.
 
+## Resuming the agy session
+
+Each call used to replay the whole conversation, so Hermes had to compress long chats to stay under the prompt budget. The provider now remembers the `agy` session of a conversation and continues it with `session/resume`. Only the messages after agy's last reply are sent. The 128 KiB budget then applies to the first call and to full replays only.
+
+A full replay still happens when the start of the history, the model or the tool set changed, after a context compression, and when `agy` no longer knows the session. The session table lives in `$HERMES_HOME/cache/agy-acp-threads.json` and keeps the 16 newest conversations.
+
+`HERMES_AGY_ACP_RESUME=0` turns resuming off. `HERMES_AGY_ACP_PROMPT_BYTES` raises the replay budget (default 131072). Keep it below the point where `agy` clips; 1.5.25 clipped at about 191,000 bytes.
+
 ACP `inputTokens`, `outputTokens`, cache read and write, and `thoughtTokens` are copied onto Hermes's normal usage object, including streamed completions. Missing or malformed usage stays unknown so Hermes can estimate. `usage_update.used` and `size` are stored separately as `acp_context_used` and `acp_context_size`. That gauge includes output. It is not billing input and is not written into `prompt_tokens`.
 
 ## Catalog
