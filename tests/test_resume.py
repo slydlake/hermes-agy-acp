@@ -81,13 +81,18 @@ class ResumeTest(unittest.TestCase):
         self.assertIn('NEXT', call['prompt'])
         self.assertNotIn('[pruned]', call['prompt'])
 
-    def test_changed_start_of_history_starts_a_new_session(self):
+    def test_changed_first_user_message_starts_a_new_session(self):
         messages = self.first_turn()
-        for changed in ([{**SYSTEM, 'content': 'OTHER'}, USER], [SYSTEM, {**USER, 'content': 'EDITED'}]):
-            with self.subTest(changed=changed[0]['content'] + changed[1]['content']):
-                call = self.send(changed + messages[2:])
-                self.assertIsNone(call['resume'])
-                self.assertIn('RESULT_ONE', call['prompt'])
+        call = self.send([SYSTEM, {**USER, 'content': 'EDITED'}] + messages[2:])
+        self.assertIsNone(call['resume'])
+        self.assertIn('RESULT_ONE', call['prompt'])
+
+    def test_rebuilt_system_prompt_still_resumes(self):
+        messages = self.first_turn()
+        rebuilt = [{**SYSTEM, 'content': 'SYSTEM_RULES, rebuilt after a reload'}] + messages[1:]
+        call = self.send(rebuilt)
+        self.assertEqual(call['resume'], 'S1')
+        self.assertNotIn('rebuilt after a reload', call['prompt'])
 
     def test_compressed_history_starts_a_new_session(self):
         self.first_turn()
@@ -132,7 +137,7 @@ class ResumeTest(unittest.TestCase):
         table = json.loads(self.table_path().read_text())
         self.assertLess(self.table_path().stat().st_size, 1000)
         for entry in table.values():
-            self.assertEqual(set(entry), {'sid', 'n', 'h'})
+            self.assertEqual(set(entry), {'sid', 'n', 'h', 'm', 't'})
 
     def test_table_file_is_private_and_written_atomically(self):
         self.first_turn()
@@ -164,12 +169,20 @@ class ResumeTest(unittest.TestCase):
         messages = self.first_turn()
         self.assertIsNone(self.send(messages, tool_choice={'type': 'function', 'function': {'name': 'read_file'}})['resume'])
 
-    def test_table_of_the_previous_format_is_still_used(self):
+    def test_records_of_the_first_release_are_ignored(self):
         messages = self.first_turn()
-        key = next(iter(json.loads(self.table_path().read_text())))
-        digests = [plugin._digest(m) for m in messages[:2]]
-        self.table_path().write_text(json.dumps({key: {'sid': 'OLD', 'digests': digests}}))
-        self.assertEqual(self.send(messages)['resume'], 'OLD')
+        self.table_path().write_text(json.dumps({'k': {'sid': 'OLD', 'digests': ['a', 'b']}}))
+        self.assertIsNone(self.send(messages)['resume'])
+
+    def test_conversation_is_found_without_a_stored_key(self):
+        messages = self.first_turn()
+        self.send(messages + [{'role': 'assistant', 'content': 'a'}, {'role': 'user', 'content': 'next'}])
+        longer = messages + [{'role': 'assistant', 'content': 'a'}, {'role': 'user', 'content': 'next'},
+                             {'role': 'assistant', 'content': 'b'}, {'role': 'user', 'content': 'more'}]
+        call = self.send(longer)
+        self.assertEqual(call['resume'], 'S1')
+        self.assertIn('more', call['prompt'])
+        self.assertNotIn('next', call['prompt'])
 
     def test_table_stays_small(self):
         for i in range(40):

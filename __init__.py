@@ -16,8 +16,8 @@ from providers import register_provider
 from providers.base import ProviderProfile
 
 _usage_capture = ContextVar("agy_usage_capture", default=None)
-# One agy session per Hermes conversation, kept in a small file so a restart still resumes.
-# key -> {"sid": agy session id, "n": messages covered, "h": hash chain over their digests}
+# One record per agy session, kept in a small file so a restart still resumes:
+# sid -> {"sid", "n": messages agy has seen, "h": hash chain over them, "m": model, "t": hash of the tools}
 _thread_ctx = ContextVar("agy_thread", default=None)
 _threads_lock = threading.Lock()
 _MAX_THREADS = 16
@@ -28,28 +28,31 @@ def _threads_file():
 
 
 def _read_threads(path):
-    """Valid entries only; a missing, torn or foreign file counts as an empty table."""
+    """Valid records only; a missing, torn or foreign file counts as an empty table."""
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
     if not isinstance(raw, dict):
         return {}
-    table = {}
-    for key, entry in raw.items():
-        if isinstance(entry, dict) and isinstance(entry.get("digests"), list):  # first release stored every digest
-            entry = {"sid": entry.get("sid"), "n": len(entry["digests"]), "h": _chain([str(d) for d in entry["digests"]])}
-        if (isinstance(entry, dict) and isinstance(entry.get("sid"), str) and isinstance(entry.get("h"), str)
-                and isinstance(entry.get("n"), int) and not isinstance(entry.get("n"), bool)):
-            table[key] = entry
-    return table
+    return {key: entry for key, entry in raw.items()
+            if isinstance(entry, dict) and all(isinstance(entry.get(f), str) for f in ("sid", "h", "m", "t"))
+            and isinstance(entry.get("n"), int) and not isinstance(entry.get("n"), bool)}
 
 
-def _lookup_thread(key):
-    return _read_threads(_threads_file()).get(key)
+def _find_thread(model, tools, digests):
+    """The record whose messages are a prefix of this history, with the same model and tools; longest wins."""
+    tools_hash = _tools_hash(tools)
+    best = None
+    for entry in _read_threads(_threads_file()).values():
+        n = entry["n"]
+        if (entry["m"] == model and entry["t"] == tools_hash and 0 < n < len(digests)
+                and _chain(digests[:n]) == entry["h"] and (best is None or n > best["n"])):
+            best = entry
+    return best
 
 
-def _store_thread(key, entry):
+def _store_thread(sid, entry):
     """Set or (entry=None) drop one record. Re-read under a lock, so other processes keep their records."""
     path = _threads_file()
     try:
@@ -57,9 +60,9 @@ def _store_thread(key, entry):
         with _threads_lock, open(path.with_suffix(".lock"), "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             table = _read_threads(path)
-            table.pop(key, None)
+            table.pop(sid, None)
             if entry:
-                table[key] = entry
+                table[sid] = entry
             table = dict(list(table.items())[-_MAX_THREADS:])
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".agy-acp-threads-")  # mode 0600
             try:
@@ -108,6 +111,8 @@ def _digest(message):
     if not isinstance(message, dict):
         return repr(message)
     role = message.get("role")
+    if role == "system":  # Hermes rebuilds the system prompt (skills, memory); agy keeps the one it got first.
+        return "system"
     ids = [call.get("id") for call in message.get("tool_calls") or () if isinstance(call, dict)]
     body = "" if role == "tool" else _render_message_content(message.get("content"))
     return hashlib.sha256(json.dumps([role, body, ids, message.get("tool_call_id")]).encode()).hexdigest()
@@ -117,8 +122,8 @@ def _chain(digests):
     return hashlib.sha256("".join(digests).encode()).hexdigest()
 
 
-def _thread_key(model, tools, digests):
-    return hashlib.sha256(json.dumps([model, tools, digests[:2]], sort_keys=True, default=str).encode()).hexdigest()
+def _tools_hash(tools):
+    return hashlib.sha256(json.dumps(tools, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _replay_messages(messages, result_label="Historical tool result: "):
@@ -171,13 +176,13 @@ class AgyClient(ACPClient):
     def _create_chat_completion(self, *, messages=None, model=None, tools=None, tool_choice=None, **kwargs):
         messages = list(messages or ())
         digests = [_digest(m) for m in messages]
-        key = _thread_key(model, tools, digests)
-        known = _lookup_thread(key)
+        known = _find_thread(model, tools, digests)
         n = known["n"] if known else 0
         resume = (known["sid"] if known and os.environ.get("HERMES_AGY_ACP_RESUME") != "0"
-                  and tool_choice in (None, "auto") and len(messages) > n + 1 and _chain(digests[:n]) == known["h"]
+                  and tool_choice in (None, "auto") and len(messages) > n + 1
                   and isinstance(messages[n], dict) and messages[n].get("role") == "assistant" else None)
-        _store_thread(key, None)  # If this call dies after agy got the prompt, a retry must not send it twice.
+        if known:
+            _store_thread(known["sid"], None)  # If this call dies after agy got the prompt, a retry must not send it twice.
         try:
             if not resume:
                 raise _ResumeFailed("no resumable session")
@@ -186,7 +191,8 @@ class AgyClient(ACPClient):
         except _ResumeFailed:
             completion, sid = self._complete(messages, model, tools, tool_choice, kwargs, None)
         if sid:
-            _store_thread(key, {"sid": sid, "n": len(digests), "h": _chain(digests)})
+            _store_thread(sid, {"sid": sid, "n": len(digests), "h": _chain(digests), "m": str(model),
+                                "t": _tools_hash(tools)})
         return completion
 
     def _complete(self, messages, model, tools, tool_choice, kwargs, resume, result_label="Historical tool result: "):
