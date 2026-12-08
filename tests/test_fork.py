@@ -150,9 +150,9 @@ class ForkRecordSpaceTest(unittest.TestCase):
         self.assertIn('fork79', plugin._read_threads(plugin._threads_file()))
 
     def test_the_table_still_stops_at_its_limit(self):
-        for i in range(200):
-            plugin._store_thread(f'chat{i:03d}', {'sid': f'chat{i:03d}', 'n': 1, 'h': 'h', 'm': 'm', 't': 't'})
-        self.assertEqual(len(plugin._read_threads(plugin._threads_file())), 64)
+        for i in range(plugin._MAX_THREADS + 50):
+            plugin._store_thread(f'chat{i:04d}', {'sid': f'chat{i:04d}', 'n': 1, 'h': 'h', 'm': 'm', 't': 't'})
+        self.assertEqual(len(plugin._read_threads(plugin._threads_file())), plugin._MAX_THREADS)
 
 
 if __name__ == '__main__':

@@ -72,6 +72,8 @@ A turn that Hermes runs beside the chat (the background memory review, a side qu
 
 Hermes names every chat with a session id, and the provider hands that id back through `build_extra_body`. The record is therefore filed under that id, and the next call finds its agy session in constant time instead of hashing the whole history. A record stands while its last message is still in the history, so a compressed or rewritten chat starts a new agy session. Records from the older hash-chain layout still resume and move over to the id-keyed record on their next call. A detached turn is filed beside the chat as `<id>` plus its origin, so it never overwrites the chat's record.
 
+Every call first opens a fresh `agy` session before it can continue the chat's own one. That fresh session is never used again, so the provider closes it with `session/close` and removes the empty session file `agy` wrote for it. Without that, a long chat left one abandoned session behind per call.
+
 `HERMES_AGY_ACP_RESUME=0` turns resuming off. `HERMES_AGY_ACP_PROMPT_BYTES` raises the replay budget (default 131072). Keep it below the point where `agy` clips; 1.5.25 clipped at about 191,000 bytes.
 
 ACP `inputTokens`, `outputTokens`, cache read and write, and `thoughtTokens` are copied onto Hermes's normal usage object, including streamed completions. Missing or malformed usage stays unknown so Hermes can estimate. `usage_update.used` and `size` are stored separately as `acp_context_used` and `acp_context_size`. That gauge includes output. It is not billing input and is not written into `prompt_tokens`.

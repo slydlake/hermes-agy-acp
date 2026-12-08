@@ -22,7 +22,7 @@ _usage_capture = ContextVar("agy_usage_capture", default=None)
 # sid -> {"sid", "n": messages agy has seen, "h": hash chain over them, "m": model, "t": hash of the tools}
 _thread_ctx = ContextVar("agy_thread", default=None)
 _threads_lock = threading.Lock()
-_MAX_THREADS = 64  # shared by every profile and by one-shot helper calls; ~300 bytes each
+_MAX_THREADS = 512  # a record is ~270 bytes and there is one per chat, so this is years of chatting
 _MAX_FORKS = 8  # how many detached turns (reviews, side questions) may keep a record beside the chats
 
 
@@ -344,6 +344,7 @@ class AgyClient(ACPClient):
         with super()._session(timeout_seconds, **kwargs) as (session, request):
             ctx = _thread_ctx.get()
             if ctx is not None:
+                thrown = session.get("sessionId")  # `session/new` opened it; the switch below never uses it
                 if ctx["resume"]:
                     method = "session/fork" if ctx["fork"] else "session/resume"
                     try:
@@ -354,6 +355,7 @@ class AgyClient(ACPClient):
                     except (RuntimeError, TimeoutError) as exc:
                         raise _ResumeFailed(str(exc)) from exc
                     session = {**session, "sessionId": sid}
+                    _discard_session(request, self._acp_cwd, thrown)
                 ctx["sid"] = session.get("sessionId")
             captured = _usage_capture.get()
             if captured is not None:
@@ -391,6 +393,25 @@ def _fork_origin():
         return detached_fork_origin() or ""
     except Exception:
         return ""
+
+
+def _discard_session(request, cwd, session_id):
+    """Close the session `session/new` opened for this call and remove the empty file agy wrote for it.
+
+    The base client opens a fresh session before it can switch to the chat's own one, so that session is never
+    used again. `session/close` alone leaves its file on disk; the file is ours, so it goes too.
+    """
+    if not isinstance(session_id, str) or not session_id or os.sep in session_id or (os.altsep and os.altsep in session_id):
+        return
+    try:
+        request("session/close", {"sessionId": session_id, "cwd": cwd})
+    except Exception:
+        return  # the call itself is fine; only the cleanup was refused
+    try:
+        home = Path(os.environ.get("HOME") or Path.home())
+        (home / ".gemini" / "antigravity-cli" / "conversations" / f"{session_id}.db").unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _usage_api():
