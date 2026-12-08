@@ -1,7 +1,7 @@
-"""Backend of the agy usage chip: GET /api/plugins/agy-acp/usage.
+"""The agy quota windows, read from the CLI's own `agy usage --json`.
 
-Runs `agy usage --json` (the unmodified CLI's own quota command) and returns the windows as a small payload. It
-never reads Antigravity credentials or tokens itself. Results are cached for a minute, because the chip polls.
+Feeds the provider usage chip beside the provider name in the model picker (`fetch_account_usage` in
+`__init__.py`). It never reads Antigravity credentials or tokens. Results are cached for a minute.
 """
 import json
 import os
@@ -9,9 +9,6 @@ import subprocess
 import threading
 import time
 
-from fastapi import APIRouter
-
-router = APIRouter()
 TTL = 60  # seconds a good answer is reused
 RETRY = 10  # seconds before a failed call is tried again
 TIMEOUT = 20  # seconds the CLI may take
@@ -95,8 +92,3 @@ def fetch():
                        "stale": bool(old), "error": str(exc) or type(exc).__name__}
             _cache["failed"] = {"at": now, "payload": payload}
             return payload
-
-
-@router.get("/usage")
-def usage():
-    return fetch()

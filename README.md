@@ -78,13 +78,11 @@ Every call first opens a fresh `agy` session before it can continue the chat's o
 
 ACP `inputTokens`, `outputTokens`, cache read and write, and `thoughtTokens` are copied onto Hermes's normal usage object, including streamed completions. Missing or malformed usage stays unknown so Hermes can estimate. `usage_update.used` and `size` are stored separately as `acp_context_used` and `acp_context_size`. That gauge includes output. It is not billing input and is not written into `prompt_tokens`.
 
-## Quota chip (Desktop)
+## Quota in the model picker
 
-When the focused chat runs on this provider, the Desktop status bar shows a small ring: how much of the tightest `agy` quota window of the active model group (Gemini, or Claude / GPT) is used. It stays grey under 80 %, shows the percent from 80 %, and turns red, with the reset time, from 95 %. A click opens the 5 h and weekly window of both groups as bars, each with its reset time.
+`fetch_account_usage` reports the same windows to Hermes, so `/usage` lists them and the model picker shows its usage chip beside the provider name once a window has 20 % or less left. Each window belongs to its model group, so a full Gemini window never marks the Claude / GPT models as out. `/usage` keeps the provider's own order (5 h before the weekly window of each group); the picker sorts the windows tightest first, which is core behaviour for every provider.
 
-The numbers come from `agy usage --json`, the quota command of the unmodified CLI. The backend (`dashboard/plugin_api.py`, route `/api/plugins/agy-acp/usage`) runs that one command with a 20 s timeout and reuses the answer for 60 s. It reads no Antigravity credentials or tokens. The Desktop half (`desktop/plugin.js`) is opt-in under Settings → Plugins. A right-click on the status bar lists the chip as "Antigravity quota" so it can be hidden and shown again. A new backend route needs a restart of the dashboard service.
-
-The provider also reports the same windows to Hermes (`fetch_account_usage`). `/usage` lists them, and the model picker shows its usage chip beside the provider name once a window has 20 % or less left. Each window belongs to its model group, so a full Gemini window never marks the Claude / GPT models as out.
+The numbers come from `agy usage --json`, the quota command of the unmodified CLI. `usage.py` runs that one command with a 20 s timeout and reuses the answer for 60 s. It reads no Antigravity credentials or tokens.
 
 ## Catalog
 

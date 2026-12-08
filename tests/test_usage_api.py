@@ -1,4 +1,4 @@
-"""GET /usage turns `agy usage --json` into a small, stable payload for the status-bar chip."""
+"""`agy usage --json` turns `agy usage --json` into a small, stable payload for the status-bar chip."""
 import importlib.util
 import json
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location('agy_usage_api', HERE.parent / 'dashboard' / 'plugin_api.py')
+spec = importlib.util.spec_from_file_location('agy_usage_api', HERE.parent / 'usage.py')
 api = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(api)
 SAMPLE = (HERE / 'fixtures' / 'agy_usage.json').read_text()
@@ -159,18 +159,6 @@ class FetchTest(unittest.TestCase):
         with self.run_agy(out='', code=1):
             api.fetch()
         self.assertEqual(len(self.runs), 2)
-
-
-class RouteTest(unittest.TestCase):
-    def test_get_usage_returns_the_payload(self):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-        app = FastAPI()
-        app.include_router(api.router)
-        api._cache.clear()
-        with patch.object(api.subprocess, 'run', lambda *a, **k: type('R', (), {'returncode': 0, 'stdout': SAMPLE, 'stderr': ''})()):
-            body = TestClient(app).get('/usage').json()
-        self.assertEqual([g['id'] for g in body['groups']], ['gemini', 'claude_gpt'])
 
 
 if __name__ == '__main__':
