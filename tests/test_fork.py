@@ -123,5 +123,37 @@ class ForkTest(unittest.TestCase):
                 self.assertIn(('session/fork', chat), self.requests)
 
 
+class ForkRecordSpaceTest(unittest.TestCase):
+    """One review per turn must not crowd the real chats out of the 64-slot table."""
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {'HERMES_HOME': home.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_other_chats_keep_their_record_after_many_reviews(self):
+        plugin._store_thread('CHAT-A', {'sid': 'CHAT-A', 'n': 10, 'h': 'h', 'm': 'm', 't': 't'})
+        plugin._store_thread('CHAT-B', {'sid': 'CHAT-B', 'n': 20, 'h': 'h', 'm': 'm', 't': 't'})
+        for i in range(80):
+            plugin._store_thread(f'fork{i:02d}', {'sid': f'fork{i:02d}', 'n': 30 + i, 'h': 'h', 'm': 'm',
+                                                  't': 't', 'f': True})
+        table = plugin._read_threads(plugin._threads_file())
+        self.assertIn('CHAT-A', table)
+        self.assertIn('CHAT-B', table)
+
+    def test_a_fork_record_is_kept_while_its_review_runs(self):
+        for i in range(80):
+            plugin._store_thread(f'fork{i:02d}', {'sid': f'fork{i:02d}', 'n': 30 + i, 'h': 'h', 'm': 'm',
+                                                  't': 't', 'f': True})
+        self.assertIn('fork79', plugin._read_threads(plugin._threads_file()))
+
+    def test_the_table_still_stops_at_its_limit(self):
+        for i in range(200):
+            plugin._store_thread(f'chat{i:03d}', {'sid': f'chat{i:03d}', 'n': 1, 'h': 'h', 'm': 'm', 't': 't'})
+        self.assertEqual(len(plugin._read_threads(plugin._threads_file())), 64)
+
+
 if __name__ == '__main__':
     unittest.main()
