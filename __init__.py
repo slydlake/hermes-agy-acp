@@ -20,7 +20,7 @@ _usage_capture = ContextVar("agy_usage_capture", default=None)
 # sid -> {"sid", "n": messages agy has seen, "h": hash chain over them, "m": model, "t": hash of the tools}
 _thread_ctx = ContextVar("agy_thread", default=None)
 _threads_lock = threading.Lock()
-_MAX_THREADS = 16
+_MAX_THREADS = 64  # shared by every profile and by one-shot helper calls; ~300 bytes each
 
 
 def _threads_file():
@@ -46,7 +46,7 @@ def _find_thread(model, tools, digests):
     best = None
     for entry in _read_threads(_threads_file()).values():
         n = entry["n"]
-        if (entry["m"] == model and entry["t"] == tools_hash and 0 < n < len(digests)
+        if (entry["m"] == model and entry["t"] == tools_hash and 0 < n <= len(digests)
                 and _chain(digests[:n]) == entry["h"] and (best is None or n > best["n"])):
             best = entry
     return best
@@ -178,17 +178,20 @@ class AgyClient(ACPClient):
         digests = [_digest(m) for m in messages]
         known = _find_thread(model, tools, digests)
         n = known["n"] if known else 0
-        resume = (known["sid"] if known and os.environ.get("HERMES_AGY_ACP_RESUME") != "0"
-                  and tool_choice in (None, "auto") and len(messages) > n + 1
-                  and isinstance(messages[n], dict) and messages[n].get("role") == "assistant" else None)
-        if known:
-            _store_thread(known["sid"], None)  # If this call dies after agy got the prompt, a retry must not send it twice.
+        resume = known["sid"] if known and os.environ.get("HERMES_AGY_ACP_RESUME") != "0" and tool_choice in (None, "auto") else None
+        # agy already holds everything up to its own last reply. Hermes may have kept that reply or dropped it
+        # (empty answer), and a retry may bring nothing new at all. Send what is new, or ask agy to go on.
+        delta = messages[n + 1:] if resume and n < len(messages) and messages[n].get("role") == "assistant" else messages[n:]
+        if resume and not delta:
+            delta = [{"role": "user", "content": "Continue. Your last reply did not reach the user. Pick up where you stopped."}]
+        # The record stays on failure: a retry then resumes (a rare duplicate delta) instead of replaying everything.
         try:
             if not resume:
                 raise _ResumeFailed("no resumable session")
-            # agy already holds everything up to its own last reply: send only what came after.
-            completion, sid = self._complete(messages[n + 1:], model, None, None, kwargs, resume, "Tool result: ")
+            completion, sid = self._complete(delta, model, None, None, kwargs, resume, "Tool result: ")
         except _ResumeFailed:
+            if known:
+                _store_thread(known["sid"], None)  # agy no longer knows it, or resuming is off
             completion, sid = self._complete(messages, model, tools, tool_choice, kwargs, None)
         if sid:
             _store_thread(sid, {"sid": sid, "n": len(digests), "h": _chain(digests), "m": str(model),

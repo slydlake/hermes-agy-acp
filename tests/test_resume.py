@@ -105,9 +105,22 @@ class ResumeTest(unittest.TestCase):
         self.assertIsNone(self.send(messages, tools=[]).get('resume'))
         self.assertIsNone(self.send(messages, model='gemini-4-hydrogen').get('resume'))
 
-    def test_unchanged_request_is_not_resumed_with_an_empty_delta(self):
-        self.send([SYSTEM, USER])
-        self.assertIsNone(self.send([SYSTEM, USER])['resume'])
+    def test_retry_of_an_unchanged_request_resumes_with_a_continue_prompt(self):
+        messages = self.first_turn()
+        self.send(messages)  # agy answered with nothing usable (quota notice); Hermes retries the same history
+        call = self.send(messages)
+        self.assertEqual(call['resume'], 'S1')
+        self.assertIn('Continue', call['prompt'])
+        for old in ('FIRST_REQUEST', 'RESULT_ONE', 'SCHEMA_TEXT'):
+            self.assertNotIn(old, call['prompt'])
+
+    def test_retry_after_the_reply_was_dropped_still_resumes(self):
+        messages = self.first_turn()
+        self.send(messages)
+        nudge = {'role': 'user', 'content': 'NUDGE_TEXT'}
+        call = self.send(messages + [nudge])  # empty reply not kept, nudge sits where the reply was
+        self.assertEqual(call['resume'], 'S1')
+        self.assertIn('NUDGE_TEXT', call['prompt'])
 
     def test_env_switch_disables_resume(self):
         messages = self.first_turn()
@@ -157,13 +170,11 @@ class ResumeTest(unittest.TestCase):
                 self.assertIsNone(self.send(messages)['resume'])
                 self.first_turn()
 
-    def test_prompt_failure_after_resume_is_not_resumed_twice(self):
+    def test_failed_call_keeps_the_session_for_the_retry(self):
         messages = self.first_turn()
         with self.assertRaises(TimeoutError):
             self.send(messages, fail_prompt=True)
-        call = self.send(messages)
-        self.assertIsNone(call['resume'])
-        self.assertIn('FIRST_REQUEST', call['prompt'])
+        self.assertEqual(self.send(messages)['resume'], 'S1')
 
     def test_forced_tool_choice_is_not_resumed(self):
         messages = self.first_turn()
@@ -187,7 +198,7 @@ class ResumeTest(unittest.TestCase):
     def test_table_stays_small(self):
         for i in range(40):
             self.send([SYSTEM, {'role': 'user', 'content': f'q{i}'}])
-        self.assertLessEqual(len(json.loads(self.table_path().read_text())), 16)
+        self.assertLessEqual(len(json.loads(self.table_path().read_text())), 64)
 
 
 if __name__ == '__main__':
