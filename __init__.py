@@ -207,30 +207,59 @@ class AgyClient(ACPClient):
                 _replay_messages(replay, result_label), model=model, tools=tools, tool_choice=tool_choice)
             return len(rendered.encode("utf-8")) - self._prompt_bytes
 
-        over = excess()
-        if over > 0:
-            marker = "\n[middle omitted from ACP replay]\n"
-            bodies = [(i, _render_message_content(m.get("content")).encode("utf-8"))
-                      for i, m in enumerate(replay) if isinstance(m, dict) and m.get("role") == "tool"]
-            available = sum(len(body) for _, body in bodies) - over
-            # Spend small results in full first. Divide the remaining bytes among
-            # the larger results, so one new dump cannot erase earlier evidence.
-            for count, (i, data) in enumerate(sorted(bodies, key=lambda pair: len(pair[1]))):
-                cap = available // (len(bodies) - count)
-                if len(data) <= cap:
-                    available -= len(data)
+        marker = "\n[middle omitted from ACP replay]\n"
+        refused = ("Antigravity ACP: too little room for usable tool excerpts. "
+                   "Use /compress with another provider before retrying; nothing was sent.")
+
+        def slots(kinds):
+            """(message index, tool-call index or None, text) for every cuttable text. The system prompt and the newest chat message stay whole."""
+            found = []
+            for i, message in enumerate(replay):
+                if not isinstance(message, dict):
+                    continue
+                if "tool" in kinds and message.get("role") == "tool":
+                    found.append((i, None, _render_message_content(message.get("content"))))
+                if "other" in kinds and message.get("role") in ("assistant", "user") and i < len(replay) - 1:
+                    found.append((i, None, _render_message_content(message.get("content"))))
+                    for j, call in enumerate(message.get("tool_calls") or ()):
+                        if isinstance((call.get("function") or {}).get("arguments"), str):
+                            found.append((i, j, call["function"]["arguments"]))
+            return found
+
+        def shrink(found, over):
+            """Cut head and tail of the texts, small ones whole first. Nothing is changed if it cannot fit."""
+            data = [(i, j, text.encode("utf-8")) for i, j, text in found]
+            available = sum(len(d) for _, _, d in data) - over
+            plan = []
+            for count, (i, j, d) in enumerate(sorted(data, key=lambda item: len(item[2]))):
+                cap = available // (len(data) - count)
+                if len(d) <= cap:
+                    available -= len(d)
                     continue
                 if cap < len(marker) + 128:
-                    raise ValueError("Antigravity ACP: too little room for usable tool excerpts. "
-                                     "Use /compress with another provider before retrying; nothing was sent.")
+                    return False
                 available -= cap
-                keep = cap - len(marker)  # ASCII marker; slice data by UTF-8 bytes.
-                left, right = (keep + 1) // 2, keep // 2
-                replay[i] = {**replay[i], "content": data[:left].decode("utf-8", "ignore") + marker
-                             + data[-right:].decode("utf-8", "ignore")}
-            if excess() > 0:
-                raise ValueError("Antigravity ACP: instructions and conversation exceed the safe prompt budget. "
-                                 "Use /compress with another provider before retrying; nothing was sent.")
+                keep = cap - len(marker)  # ASCII marker; slice by UTF-8 bytes.
+                plan.append((i, j, d[:(keep + 1) // 2].decode("utf-8", "ignore") + marker + d[len(d) - keep // 2:].decode("utf-8", "ignore")))
+            for i, j, text in plan:
+                if j is None:
+                    replay[i] = {**replay[i], "content": text}
+                else:  # Cut a copy: never touch Hermes's own tool-call objects.
+                    calls = [{**c, "function": dict(c["function"])} for c in replay[i]["tool_calls"]]
+                    calls[j]["function"]["arguments"] = text
+                    replay[i] = {**replay[i], "tool_calls": calls}
+            return True
+
+        for _ in range(3):  # Escaping makes the rendered text a bit longer than its source: re-measure.
+            over = excess()
+            if over <= 0:
+                break
+            # Tool results first. Only when they cannot make room, old tool-call arguments and chat text are cut too.
+            if not shrink(slots("tool"), over) and not shrink(slots(("tool", "other")), over):
+                raise ValueError(refused)
+        if excess() > 0:
+            raise ValueError("Antigravity ACP: instructions and conversation exceed the safe prompt budget. "
+                             "Use /compress with another provider before retrying; nothing was sent.")
         stream = kwargs.pop("stream", False)
         captured = {"model": None}
         ctx = {"resume": resume, "sid": None}

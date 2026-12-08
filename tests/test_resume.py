@@ -195,6 +195,23 @@ class ResumeTest(unittest.TestCase):
         self.assertIn('more', call['prompt'])
         self.assertNotIn('next', call['prompt'])
 
+    def test_replay_that_only_fits_by_cutting_old_calls_and_summaries_is_cut_not_refused(self):
+        big_call = {'id': 'c9', 'type': 'function', 'function': {'name': 'write_file', 'arguments': 'ARGS_HEAD ' + 'a' * 90000 + ' ARGS_TAIL'}}
+        history = [SYSTEM, USER,
+                   {'role': 'assistant', 'content': 'SUMMARY_HEAD ' + 'b' * 90000 + ' SUMMARY_TAIL'},
+                   {'role': 'assistant', 'content': '', 'tool_calls': [big_call]},
+                   {'role': 'tool', 'tool_call_id': 'c9', 'content': 'WROTE'},
+                   {'role': 'user', 'content': 'NEWEST_REQUEST'}]
+        prompt = self.send(history)['prompt']
+        self.assertLessEqual(len(prompt.encode()), 128 * 1024)
+        for kept in ('SYSTEM_RULES', 'NEWEST_REQUEST', 'WROTE', 'SUMMARY_HEAD', 'SUMMARY_TAIL', 'ARGS_HEAD', 'ARGS_TAIL'):
+            self.assertIn(kept, prompt)
+
+    def test_replay_that_cannot_fit_even_when_cut_is_still_refused(self):
+        history = [{'role': 'system', 'content': 'x' * 200000}, USER]
+        with self.assertRaises(ValueError):
+            self.send(history)
+
     def test_table_stays_small(self):
         for i in range(40):
             self.send([SYSTEM, {'role': 'user', 'content': f'q{i}'}])

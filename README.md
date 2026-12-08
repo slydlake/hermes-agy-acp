@@ -60,7 +60,7 @@ Gemini 4 Neon's 1,048,576-token window was confirmed with `agy` 1.5.18 and is ex
 
 The shared ACP client starts a new subprocess for each completion and formats message content as text. It does not forward structured `tool_calls`. This provider copies those links into historical text before that formatter runs, then leaves Hermes's canonical messages unchanged. Tool-only assistant messages, call names, argument strings, ids, and result links survive across model rounds.
 
-When the projected prompt exceeds 128 KiB, small tool results are kept whole and larger results share the remaining bytes as head and tail excerpts. Instructions and call metadata are not dropped. A request that still cannot fit fails before `agy` starts. Compress with another provider and retry. A missing middle is not a request to repeat a finished read.
+When the projected prompt exceeds 128 KiB, small tool results are kept whole and larger results share the remaining bytes as head and tail excerpts. If that is not enough, older tool-call arguments and older chat text are cut the same way. The system prompt and the newest chat message are never cut. Instructions and call metadata are not dropped. A request that still cannot fit fails before `agy` starts. Compress with another provider and retry. A missing middle is not a request to repeat a finished read.
 
 ## Resuming the agy session
 
