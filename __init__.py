@@ -23,6 +23,7 @@ _usage_capture = ContextVar("agy_usage_capture", default=None)
 _thread_ctx = ContextVar("agy_thread", default=None)
 _threads_lock = threading.Lock()
 _MAX_THREADS = 64  # shared by every profile and by one-shot helper calls; ~300 bytes each
+_MAX_FORKS = 8  # how many detached turns (reviews, side questions) may keep a record beside the chats
 
 
 def _threads_file():
@@ -42,11 +43,38 @@ def _read_threads(path):
             and isinstance(entry.get("n"), int) and not isinstance(entry.get("n"), bool)}
 
 
-def _find_thread(model, tools, digests):
-    """The record whose messages are a prefix of this history, with the same model and tools; longest wins."""
+_KEY_PREFIX = "s:"  # table key of a record filed under Hermes' session id instead of a hash chain
+
+
+def _take_session_key(kwargs):
+    """Hermes' session id, handed in through `extra_body`; removed so it never reaches agy."""
+    extra = kwargs.get("extra_body")
+    if not isinstance(extra, dict):
+        return ""
+    extra = dict(extra)
+    key = str(extra.pop("agy_session_key", "") or "").strip()
+    if extra:
+        kwargs["extra_body"] = extra
+    else:
+        kwargs.pop("extra_body", None)
+    return key
+
+
+def _find_thread(model, tools, digests, key=""):
+    """With a session key: that one record, checked in constant time. Without: the longest matching prefix chain."""
     tools_hash = _tools_hash(tools)
+    table = _read_threads(_threads_file())
+    if key:
+        entry = table.get(_KEY_PREFIX + key)
+        # The last message agy saw must still be there, or the history was rebuilt (compression, edit).
+        if (entry and entry["m"] == model and entry["t"] == tools_hash and 0 < entry["n"] <= len(digests)
+                and digests[entry["n"] - 1] == entry["h"]):
+            return entry
+        return None
     best = None
-    for entry in _read_threads(_threads_file()).values():
+    for name, entry in table.items():
+        if name.startswith(_KEY_PREFIX):
+            continue
         n = entry["n"]
         if (entry["m"] == model and entry["t"] == tools_hash and 0 < n <= len(digests)
                 and _chain(digests[:n]) == entry["h"] and (best is None or n > best["n"])):
@@ -65,6 +93,11 @@ def _store_thread(sid, entry):
             table.pop(sid, None)
             if entry:
                 table[sid] = entry
+            # A review forks once per turn and is never touched again, so its records must not push the chats out:
+            # keep the newest few, then the table's own limit.
+            forks = [key for key, entry in table.items() if entry.get("f")]
+            for key in forks[:-_MAX_FORKS]:
+                table.pop(key, None)
             table = dict(list(table.items())[-_MAX_THREADS:])
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".agy-acp-threads-")  # mode 0600
             try:
@@ -178,12 +211,23 @@ class AgyClient(ACPClient):
     def _create_chat_completion(self, *, messages=None, model=None, tools=None, tool_choice=None, **kwargs):
         messages = list(messages or ())
         digests = [_digest(m) for m in messages]
-        known = _find_thread(model, tools, digests)
+        tools_hash = _tools_hash(tools)
+        # Hermes names the chat, so the record is found by its id, not by hashing the whole history.
+        origin = _fork_origin()
+        key = _take_session_key(kwargs)
+        store_key = key + (os.sep + origin if origin else "") if key else ""
+        known = _find_thread(model, tools, digests, store_key) if store_key else None
+        if known is None and key:
+            # The chat's own record is the fork base of a detached turn.
+            known = _find_thread(model, tools, digests, key)
+        chain_entry = None
+        if known is None:
+            # A chat filed under the old hash chain still resumes; it is re-filed under its id below.
+            known = chain_entry = _find_thread(model, tools, digests)
         n = known["n"] if known else 0
         resume = known["sid"] if known and os.environ.get("HERMES_AGY_ACP_RESUME") != "0" and tool_choice in (None, "auto") else None
         # A detached turn (background review, side question) starts from the chat's history but is not part of it.
         # It forks the chat's agy session, so the chat's own session and record stay as they were.
-        origin = _fork_origin()
         fork = bool(resume and origin and not known.get("f"))
         # agy already holds everything up to its own last reply. Hermes may have kept that reply or dropped it
         # (empty answer), and a retry may bring nothing new at all. Send what is new, or ask agy to go on.
@@ -196,12 +240,23 @@ class AgyClient(ACPClient):
                 raise _ResumeFailed("no resumable session")
             completion, sid = self._complete(delta, model, None, None, kwargs, resume, "Tool result: ", fork)
         except _ResumeFailed:
-            if known and not fork:
-                _store_thread(known["sid"], None)  # agy no longer knows it, or resuming is off
+            # agy no longer knows it, or resuming is off. Never drop the chat's record on a detached turn.
+            if store_key:
+                _store_thread(_KEY_PREFIX + store_key, None)
+            elif known and not fork:
+                _store_thread(known["sid"], None)
             completion, sid = self._complete(messages, model, tools, tool_choice, kwargs, None)
         if sid:
-            _store_thread(sid, {"sid": sid, "n": len(digests), "h": _chain(digests), "m": str(model),
-                                "t": _tools_hash(tools), **({"f": True} if origin else {})})
+            record = {"sid": sid, "n": len(digests), "m": str(model), "t": tools_hash,
+                      **({"f": True} if origin else {})}
+            if store_key:
+                record["h"] = digests[-1] if digests else ""  # one digest: O(1) to check next time
+                _store_thread(_KEY_PREFIX + store_key, record)
+                if chain_entry:
+                    _store_thread(chain_entry["sid"], None)  # moved to the id-keyed record
+            else:
+                record["h"] = _chain(digests)
+                _store_thread(sid, record)
         return completion
 
     def _complete(self, messages, model, tools, tool_choice, kwargs, resume, result_label="Historical tool result: ", fork=False):
@@ -360,6 +415,10 @@ def _parse_time(value):
 
 
 class AgyProfile(ProviderProfile):
+    def build_extra_body(self, *, session_id=None, **context):
+        """Name the chat to the provider, so its agy session is kept by that name instead of a history hash."""
+        return {"agy_session_key": str(session_id)} if session_id else {}
+
     def fetch_account_usage(self, *, base_url=None, api_key=None):
         """The agy quota windows from `agy usage --json`; a failure is an `unavailable_reason`, never a raise."""
         from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow

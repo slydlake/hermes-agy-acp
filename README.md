@@ -70,6 +70,8 @@ A full replay still happens when the start of the history, the model or the tool
 
 A turn that Hermes runs beside the chat (the background memory review, a side question, a plugin fork) starts from the chat's history but is not part of it. It forks the chat's `agy` session with `session/fork` and writes its own record, so the chat's session and record stay as they were. Without this, one finished review replaced the chat's record and the next chat call had to replay the whole history, which is refused above the budget.
 
+Hermes names every chat with a session id, and the provider hands that id back through `build_extra_body`. The record is therefore filed under that id, and the next call finds its agy session in constant time instead of hashing the whole history. A record stands while its last message is still in the history, so a compressed or rewritten chat starts a new agy session. Records from the older hash-chain layout still resume and move over to the id-keyed record on their next call. A detached turn is filed beside the chat as `<id>` plus its origin, so it never overwrites the chat's record.
+
 `HERMES_AGY_ACP_RESUME=0` turns resuming off. `HERMES_AGY_ACP_PROMPT_BYTES` raises the replay budget (default 131072). Keep it below the point where `agy` clips; 1.5.25 clipped at about 191,000 bytes.
 
 ACP `inputTokens`, `outputTokens`, cache read and write, and `thoughtTokens` are copied onto Hermes's normal usage object, including streamed completions. Missing or malformed usage stays unknown so Hermes can estimate. `usage_update.used` and `size` are stored separately as `acp_context_used` and `acp_context_size`. That gauge includes output. It is not billing input and is not written into `prompt_tokens`.
