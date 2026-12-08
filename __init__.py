@@ -1,8 +1,10 @@
 """Connect Hermes to the locally authenticated Antigravity CLI over ACP."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime, timezone
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -319,7 +321,48 @@ class AgyClient(ACPClient):
         return super()._handle_server_message(msg, **kwargs)
 
 
+def _usage_api():
+    """The quota fetcher of the Desktop chip (dashboard/plugin_api.py), loaded on first use so `fastapi` is not needed at start-up."""
+    module = _usage_api.module
+    if module is None:
+        path = Path(__file__).resolve().parent / "dashboard" / "plugin_api.py"
+        spec = importlib.util.spec_from_file_location("agy_acp_usage_api", path)
+        module = _usage_api.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+_usage_api.module = None
+
+
+def _parse_time(value):
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+
+
 class AgyProfile(ProviderProfile):
+    def fetch_account_usage(self, *, base_url=None, api_key=None):
+        """The agy quota windows from `agy usage --json`; a failure is an `unavailable_reason`, never a raise."""
+        from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
+
+        try:
+            data = _usage_api().fetch()
+        except Exception as exc:
+            data = {"groups": [], "fetched_at": None, "error": str(exc) or type(exc).__name__}
+        windows = tuple(
+            AccountUsageWindow(label=f"{group['name']} {win['id']}", used_percent=win["used"],
+                               reset_at=_parse_time(win["resets_at"]), scope="model")
+            for group in data["groups"] for win in group["windows"]
+        )
+        fetched = data.get("fetched_at")
+        return AccountUsageSnapshot(
+            provider=self.name, source="agy_usage", title="Antigravity quota",
+            fetched_at=datetime.fromtimestamp(fetched, timezone.utc) if fetched else datetime.now(timezone.utc),
+            windows=windows, unavailable_reason=None if windows else (data.get("error") or "No quota data"),
+        )
+
     def get_model_context_length(self, model):
         return _context_windows.get(model)
 

@@ -181,6 +181,11 @@ export default {
   name: 'Antigravity quota',
   register(ctx) {
     ctx.i18n.register({ en: EN, de: DE })
-    ctx.register({ id: 'quota-chip', area: 'statusBar.right', order: 40, render: () => jsx(Chip, { rest: ctx.rest }) })
+    // `data` is a StatusbarItem: its `toggleLabel` lists the chip in the bar's right-click show/hide menu. A bare
+    // `render` contribution would be left out of that menu. Hidden, the chip unmounts and its polling stops.
+    ctx.register({
+      id: 'quota-chip', area: 'statusBar.right', order: 40,
+      data: { id: 'agy-quota', toggleLabel: 'Antigravity quota', render: () => jsx(Chip, { rest: ctx.rest }) }
+    })
   }
 }
