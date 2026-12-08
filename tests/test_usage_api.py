@@ -34,8 +34,8 @@ class ParseTest(unittest.TestCase):
         self.assertFalse(weekly['unused'])
         self.assertAlmostEqual(window(payload, 'gemini', '5h')['used'], 11.3, places=1)
 
-    def test_window_order_is_5h_then_weekly(self):
-        self.assertEqual([w['id'] for w in group(api.parse(SAMPLE), 'gemini')['windows']], ['5h', 'weekly'])
+    def test_window_order_is_weekly_then_5h_like_the_cli(self):
+        self.assertEqual([w['id'] for w in group(api.parse(SAMPLE), 'gemini')['windows']], ['weekly', '5h'])
 
     def test_a_never_used_window_has_no_reset(self):
         win = window(api.parse(SAMPLE), 'claude_gpt', 'weekly')
@@ -45,8 +45,8 @@ class ParseTest(unittest.TestCase):
 
     def test_a_missing_window_is_left_out(self):
         data = json.loads(SAMPLE)
-        data['command']['data']['groups'][0]['buckets'] = data['command']['data']['groups'][0]['buckets'][:1]
-        self.assertEqual([w['id'] for w in group(api.parse(json.dumps(data)), 'gemini')['windows']], ['weekly'])
+        data['command']['data']['groups'][0]['buckets'] = data['command']['data']['groups'][0]['buckets'][1:]
+        self.assertEqual([w['id'] for w in group(api.parse(json.dumps(data)), 'gemini')['windows']], ['5h'])
 
     def test_a_group_without_windows_is_left_out(self):
         data = json.loads(SAMPLE)

@@ -12,7 +12,7 @@ import time
 TTL = 60  # seconds a good answer is reused
 RETRY = 10  # seconds before a failed call is tried again
 TIMEOUT = 20  # seconds the CLI may take
-WINDOWS = ("5h", "weekly")
+WINDOWS = ("weekly", "5h")  # the order the provider lists them in; /usage keeps it
 GROUP_NAMES = {"gemini": "Gemini", "claude_gpt": "Claude / GPT"}
 _cache = {}
 _lock = threading.Lock()
