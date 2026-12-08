@@ -1,0 +1,9 @@
+{
+  "name": "agy-acp",
+  "label": "Antigravity ACP",
+  "description": "Backend of the agy quota chip: the 5h and weekly windows from `agy usage --json`.",
+  "api": "plugin_api.py",
+  "tab": {
+    "hidden": true
+  }
+}

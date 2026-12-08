@@ -14,7 +14,7 @@ Two other catalog entries also reach Antigravity, by different routes:
 
 ## Disclosure
 
-The plugin spawns `agy` from `PATH` (`agy acp` for each completion, and `agy acp --login` when Hermes asks the CLI to sign in). Prompts, projected tool history, and tool schemas go to Google through that process and count against the Antigravity subscription `agy` is signed in to. The plugin does not read, copy, or write `agy` credential files, Hermes `auth.json`, or other secret stores. It does not self-update.
+The plugin spawns `agy` from `PATH` (`agy acp` for each completion, `agy acp --login` when Hermes asks the CLI to sign in, and `agy usage --json` for the quota chip). Prompts, projected tool history, and tool schemas go to Google through that process and count against the Antigravity subscription `agy` is signed in to. The plugin does not read, copy, or write `agy` credential files, Hermes `auth.json`, or other secret stores. It does not self-update.
 
 `agy` 1.5.18 silently clips an oversized ACP prompt, including the newest turn. This provider refuses a request that cannot fit in 128 KiB of UTF-8 before it launches `agy`.
 
@@ -71,6 +71,12 @@ A full replay still happens when the start of the history, the model or the tool
 `HERMES_AGY_ACP_RESUME=0` turns resuming off. `HERMES_AGY_ACP_PROMPT_BYTES` raises the replay budget (default 131072). Keep it below the point where `agy` clips; 1.5.25 clipped at about 191,000 bytes.
 
 ACP `inputTokens`, `outputTokens`, cache read and write, and `thoughtTokens` are copied onto Hermes's normal usage object, including streamed completions. Missing or malformed usage stays unknown so Hermes can estimate. `usage_update.used` and `size` are stored separately as `acp_context_used` and `acp_context_size`. That gauge includes output. It is not billing input and is not written into `prompt_tokens`.
+
+## Quota chip (Desktop)
+
+When the focused chat runs on this provider, the Desktop status bar shows a small ring: how much of the tightest `agy` quota window of the active model group (Gemini, or Claude / GPT) is used. It stays grey under 80 %, shows the percent from 80 %, and turns red, with the reset time, from 95 %. A click opens the 5 h and weekly window of both groups as bars, each with its reset time.
+
+The numbers come from `agy usage --json`, the quota command of the unmodified CLI. The backend (`dashboard/plugin_api.py`, route `/api/plugins/agy-acp/usage`) runs that one command with a 20 s timeout and reuses the answer for 60 s. It reads no Antigravity credentials or tokens. The Desktop half (`desktop/plugin.js`) is opt-in under Settings → Plugins. A new backend route needs a restart of the dashboard service.
 
 ## Catalog
 
