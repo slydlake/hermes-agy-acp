@@ -181,6 +181,10 @@ class AgyClient(ACPClient):
         known = _find_thread(model, tools, digests)
         n = known["n"] if known else 0
         resume = known["sid"] if known and os.environ.get("HERMES_AGY_ACP_RESUME") != "0" and tool_choice in (None, "auto") else None
+        # A detached turn (background review, side question) starts from the chat's history but is not part of it.
+        # It forks the chat's agy session, so the chat's own session and record stay as they were.
+        origin = _fork_origin()
+        fork = bool(resume and origin and not known.get("f"))
         # agy already holds everything up to its own last reply. Hermes may have kept that reply or dropped it
         # (empty answer), and a retry may bring nothing new at all. Send what is new, or ask agy to go on.
         delta = messages[n + 1:] if resume and n < len(messages) and messages[n].get("role") == "assistant" else messages[n:]
@@ -190,17 +194,17 @@ class AgyClient(ACPClient):
         try:
             if not resume:
                 raise _ResumeFailed("no resumable session")
-            completion, sid = self._complete(delta, model, None, None, kwargs, resume, "Tool result: ")
+            completion, sid = self._complete(delta, model, None, None, kwargs, resume, "Tool result: ", fork)
         except _ResumeFailed:
-            if known:
+            if known and not fork:
                 _store_thread(known["sid"], None)  # agy no longer knows it, or resuming is off
             completion, sid = self._complete(messages, model, tools, tool_choice, kwargs, None)
         if sid:
             _store_thread(sid, {"sid": sid, "n": len(digests), "h": _chain(digests), "m": str(model),
-                                "t": _tools_hash(tools)})
+                                "t": _tools_hash(tools), **({"f": True} if origin else {})})
         return completion
 
-    def _complete(self, messages, model, tools, tool_choice, kwargs, resume, result_label="Historical tool result: "):
+    def _complete(self, messages, model, tools, tool_choice, kwargs, resume, result_label="Historical tool result: ", fork=False):
         replay = list(messages)  # Do not edit Hermes's canonical history.
         kwargs = dict(kwargs)  # A fallback replay needs the original options, stream included.
 
@@ -264,7 +268,7 @@ class AgyClient(ACPClient):
                              "Use /compress with another provider before retrying; nothing was sent.")
         stream = kwargs.pop("stream", False)
         captured = {"model": None}
-        ctx = {"resume": resume, "sid": None}
+        ctx = {"resume": resume, "fork": fork, "sid": None}
         token, thread_token = _usage_capture.set(captured), _thread_ctx.set(ctx)
         try:
             completion = super()._create_chat_completion(
@@ -286,11 +290,15 @@ class AgyClient(ACPClient):
             ctx = _thread_ctx.get()
             if ctx is not None:
                 if ctx["resume"]:
+                    method = "session/fork" if ctx["fork"] else "session/resume"
                     try:
-                        request("session/resume", {"sessionId": ctx["resume"], "cwd": self._acp_cwd, "mcpServers": []})
+                        opened = request(method, {"sessionId": ctx["resume"], "cwd": self._acp_cwd, "mcpServers": []})
+                        sid = opened.get("sessionId") if ctx["fork"] and isinstance(opened, dict) else ctx["resume"]
+                        if not isinstance(sid, str) or not sid:
+                            raise RuntimeError("session/fork returned no session id")
                     except (RuntimeError, TimeoutError) as exc:
                         raise _ResumeFailed(str(exc)) from exc
-                    session = {**session, "sessionId": ctx["resume"]}
+                    session = {**session, "sessionId": sid}
                 ctx["sid"] = session.get("sessionId")
             captured = _usage_capture.get()
             if captured is not None:
@@ -319,6 +327,15 @@ class AgyClient(ACPClient):
                 if used is not None and size is not None and size > 0:
                     captured.update(used=used, size=size)
         return super()._handle_server_message(msg, **kwargs)
+
+
+def _fork_origin():
+    """Label of a detached Hermes turn (background review, side question, plugin fork), "" for the chat's own turn."""
+    try:
+        from agent.turn_facade import detached_fork_origin
+        return detached_fork_origin() or ""
+    except Exception:
+        return ""
 
 
 def _usage_api():
