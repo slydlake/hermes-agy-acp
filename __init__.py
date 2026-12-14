@@ -415,10 +415,10 @@ def _discard_session(request, cwd, session_id):
 
 
 def _usage_api():
-    """The quota fetcher of the Desktop chip (dashboard/plugin_api.py), loaded on first use so `fastapi` is not needed at start-up."""
+    """The quota fetcher behind the model picker chip (`usage.py`), loaded on first use."""
     module = _usage_api.module
     if module is None:
-        path = Path(__file__).resolve().parent / "dashboard" / "plugin_api.py"
+        path = Path(__file__).resolve().parent / "usage.py"
         spec = importlib.util.spec_from_file_location("agy_acp_usage_api", path)
         module = _usage_api.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -435,6 +435,31 @@ def _parse_time(value):
         return None
 
 
+def _group_has_quota(group):
+    """A group is usable while every window it reports has quota left: one spent window caps the group."""
+    return all(not isinstance(win.get("used"), bool) and isinstance(win.get("used"), (int, float))
+               and win["used"] < 100 for win in group["windows"])
+
+
+def _detail_line(group, win):
+    """A window of the group the picker chip does not speak for, as the plain `/usage` line Hermes prints."""
+    used = win["used"]
+    line = f"{group['name']} {win['id']}: {max(0, round(100 - used))}% remaining ({max(0, round(used))}% used)"
+    reset = _parse_time(win.get("resets_at"))
+    if reset is None:
+        return line
+    seconds = int((reset - datetime.now(timezone.utc)).total_seconds())
+    stamp = reset.astimezone().strftime("%Y-%m-%d %H:%M %Z")
+    if seconds <= 0:
+        return f"{line} • resets now ({stamp})"
+    hours, rest = divmod(seconds, 3600)
+    minutes = rest // 60
+    if hours >= 24:
+        days, hours = divmod(hours, 24)
+        return f"{line} • resets in {days}d {hours}h ({stamp})"
+    return f"{line} • resets in {hours}h {minutes}m ({stamp})" if hours else f"{line} • resets in {minutes}m ({stamp})"
+
+
 class AgyProfile(ProviderProfile):
     def build_extra_body(self, *, session_id=None, **context):
         """Name the chat to the provider, so its agy session is kept by that name instead of a history hash."""
@@ -448,16 +473,26 @@ class AgyProfile(ProviderProfile):
             data = _usage_api().fetch()
         except Exception as exc:
             data = {"groups": [], "fetched_at": None, "error": str(exc) or type(exc).__name__}
+        groups = data["groups"]
+        # The picker chip speaks for ONE group: Gemini first, Claude / GPT only once Gemini is spent.
+        # The picker sorts windows tightest-first, so a spent sibling would always win the chip.
+        active = next((group for group in groups if _group_has_quota(group)), groups[0] if groups else None)
+        shown = active or {"name": "", "windows": ()}
         windows = tuple(
-            AccountUsageWindow(label=f"{group['name']} {win['id']}", used_percent=win["used"],
-                               reset_at=_parse_time(win["resets_at"]), scope="model")
-            for group in data["groups"] for win in group["windows"]
+            AccountUsageWindow(label=f"{shown['name']} {win['id']}", used_percent=win["used"],
+                               reset_at=_parse_time(win.get("resets_at")), scope="model")
+            for win in shown["windows"]
+        )
+        details = tuple(
+            _detail_line(group, win) for group in groups if group is not active for win in group["windows"]
+            if not isinstance(win.get("used"), bool) and isinstance(win.get("used"), (int, float))
         )
         fetched = data.get("fetched_at")
         return AccountUsageSnapshot(
             provider=self.name, source="agy_usage", title="Antigravity quota",
             fetched_at=datetime.fromtimestamp(fetched, timezone.utc) if fetched else datetime.now(timezone.utc),
-            windows=windows, unavailable_reason=None if windows else (data.get("error") or "No quota data"),
+            windows=windows, details=details,
+            unavailable_reason=None if windows else (data.get("error") or "No quota data"),
         )
 
     def get_model_context_length(self, model):
@@ -484,5 +519,5 @@ register_provider(AgyProfile(
     process_command_env_vars=("HERMES_AGY_ACP_COMMAND",),
     process_args_env_var="HERMES_AGY_ACP_ARGS",
     login_args=("acp", "--login"),
-    fallback_models=("agy-acp",),
+    fallback_models=(),
 ))

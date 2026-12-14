@@ -37,6 +37,12 @@ class ParseTest(unittest.TestCase):
     def test_window_order_is_weekly_then_5h_like_the_cli(self):
         self.assertEqual([w['id'] for w in group(api.parse(SAMPLE), 'gemini')['windows']], ['weekly', '5h'])
 
+    def test_group_order_is_gemini_then_claude_gpt_regardless_of_cli_order(self):
+        data = json.loads(SAMPLE)
+        data['command']['data']['groups'] = list(reversed(data['command']['data']['groups']))
+        payload = api.parse(json.dumps(data))
+        self.assertEqual([g['id'] for g in payload['groups']], ['gemini', 'claude_gpt'])
+
     def test_a_never_used_window_has_no_reset(self):
         win = window(api.parse(SAMPLE), 'claude_gpt', 'weekly')
         self.assertTrue(win['unused'])

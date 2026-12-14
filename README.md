@@ -80,7 +80,7 @@ ACP `inputTokens`, `outputTokens`, cache read and write, and `thoughtTokens` are
 
 ## Quota in the model picker
 
-`fetch_account_usage` reports the same windows to Hermes, so `/usage` lists them and the model picker shows its usage chip beside the provider name once a window has 20 % or less left. Each window belongs to its model group, so a full Gemini window never marks the Claude / GPT models as out. `/usage` keeps the provider's own order (5 h before the weekly window of each group); the picker sorts the windows tightest first, which is core behaviour for every provider.
+`fetch_account_usage` reports the quota to Hermes, so `/usage` lists it and the model picker shows its usage chip beside the provider name once a window has 20 % or less left. The chip speaks for one group at a time: Gemini while Gemini still has quota, Claude / GPT only once a Gemini window is spent. Each window belongs to its model group, so a full Gemini window never marks the Claude / GPT models as out. `/usage` lists all windows: Gemini weekly, Gemini 5h, Claude / GPT weekly, Claude / GPT 5h; the group the chip does not speak for follows as detail lines. The picker sorts the windows tightest first, which is core behaviour for every provider, so a spent Claude / GPT window must not sit in the chip's window list while Gemini is the one in use.
 
 The numbers come from `agy usage --json`, the quota command of the unmodified CLI. `usage.py` runs that one command with a 20 s timeout and reuses the answer for 60 s. It reads no Antigravity credentials or tokens.
 

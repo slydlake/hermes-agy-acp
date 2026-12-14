@@ -13,6 +13,7 @@ TTL = 60  # seconds a good answer is reused
 RETRY = 10  # seconds before a failed call is tried again
 TIMEOUT = 20  # seconds the CLI may take
 WINDOWS = ("weekly", "5h")  # the order the provider lists them in; /usage keeps it
+GROUP_ORDER = ("gemini", "claude_gpt")
 GROUP_NAMES = {"gemini": "Gemini", "claude_gpt": "Claude / GPT"}
 _cache = {}
 _lock = threading.Lock()
@@ -62,6 +63,7 @@ def parse(raw):
             result.append({"id": gid, "name": GROUP_NAMES.get(gid, group["name"]), "windows": windows})
     if not result:
         raise ValueError("agy usage returned no quota data")
+    result.sort(key=lambda g: GROUP_ORDER.index(g["id"]) if g["id"] in GROUP_ORDER else len(GROUP_ORDER))
     return {"groups": result}
 
 

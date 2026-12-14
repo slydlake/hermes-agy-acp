@@ -39,3 +39,10 @@ class PackageTest(unittest.TestCase):
         )
         self.assertEqual(profile.process_command, "agy")
         self.assertEqual(profile.login_args, ("acp", "--login"))
+
+    def test_registered_provider_does_not_list_placeholder_as_model(self):
+        from providers import get_provider_profile
+        _load()
+        profile = get_provider_profile("agy-acp")
+        self.assertIsNotNone(profile)
+        self.assertNotIn("agy-acp", profile.fallback_models)
